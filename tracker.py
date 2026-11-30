@@ -20,13 +20,15 @@ Logins are saved in ~/.local/state/claude-usage/logins/ (private, 0600) the
 first time the tracker sees each account logged in; /login to each once.
 
 State lives in ~/.local/state/claude-usage/ (log.jsonl, accounts.json,
-notified.json, dashboard.html).
+notified.json, refused.json, dashboard.html).
 """
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
@@ -35,6 +37,7 @@ STATE = os.path.join(HOME, '.local/state/claude-usage')
 LOG = os.path.join(STATE, 'log.jsonl')
 ACCOUNTS = os.path.join(STATE, 'accounts.json')
 NOTIFIED = os.path.join(STATE, 'notified.json')
+REFUSED = os.path.join(STATE, 'refused.json')
 PAGE = os.path.join(STATE, 'dashboard.html')
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -56,6 +59,13 @@ WEEK_HOURS = 7 * 24
 # How far back the burn rate is measured for the projection, in seconds.
 RATE_WINDOW_5H = 45 * 60
 RATE_WINDOW_WEEK = 12 * 3600
+# The longest to hold off after a 429, so that an odd Retry-After can't stop
+# an account's readings for good.
+MAX_HOLD_OFF = 2 * 3600
+# A refusal counts until this long after it should have ended, which leaves
+# time for a few polls to find out. After that it is out of date: the token
+# may have expired, so nothing is asking any more.
+REFUSAL_GRACE = 10 * 60
 
 
 def read_json(path, default):
@@ -145,11 +155,50 @@ def logins():
     return out
 
 
-def ask_usage(creds):
+def refusal(uuid, now=None):
+    """The usage endpoint's refusal (429) to read this account, if it still
+    counts: since when, and until when it said to wait (None if it didn't)."""
+    now = now or time.time()
+    r = read_json(REFUSED, {}).get(uuid)
+    return r if r and now < (r['until'] or r['at']) + REFUSAL_GRACE else None
+
+
+def fingerprint(token):
+    """Tells one access token from another without storing the token."""
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def note_refusal(uuid, token, retry_after):
+    now = time.time()
+    try:
+        until = now + min(max(int(retry_after), 0), MAX_HOLD_OFF)
+    except (TypeError, ValueError):
+        # Missing, or given as a date: just ask again at the next poll.
+        until = None
+    earlier = refusal(uuid, now)
+    refused = read_json(REFUSED, {})
+    refused[uuid] = {'since': earlier['since'] if earlier else now, 'at': now, 'until': until,
+                     'token': fingerprint(token)}
+    write_json(REFUSED, refused)
+
+
+def clear_refusal(uuid):
+    refused = read_json(REFUSED, {})
+    if refused.pop(uuid, None):
+        write_json(REFUSED, refused)
+
+
+def ask_usage(uuid, creds):
     """Usage for a login, if its access token is still good. Never refreshes
-    it: that would replace the refresh token Claude Code holds."""
+    it: that would replace the refresh token Claude Code holds. After a 429
+    it doesn't ask with that token again until the endpoint said to. A new
+    token (a refresh or /login) is tried at once, as it may not be refused."""
     token = creds.get('accessToken')
     if not token or creds.get('expiresAt', 0) <= time.time() * 1000 + 60000:
+        return None
+    refused = refusal(uuid)
+    if (refused and refused['until'] and time.time() < refused['until']
+            and refused.get('token') == fingerprint(token)):
         return None
     req = urllib.request.Request(USAGE_URL, headers={
         'Authorization': 'Bearer ' + token,
@@ -158,7 +207,14 @@ def ask_usage(creds):
     })
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
-            return json.load(r)
+            usage = json.load(r)
+        clear_refusal(uuid)
+        return usage
+    except urllib.error.HTTPError as e:
+        print('usage endpoint failed:', e, file=sys.stderr)
+        if e.code == 429:
+            note_refusal(uuid, token, e.headers.get('Retry-After'))
+        return None
     except Exception as e:
         print('usage endpoint failed:', e, file=sys.stderr)
         return None
@@ -213,7 +269,7 @@ def poll():
     creds = read_json(CREDS, {}).get('claudeAiOauth') or {}
     uuid = active or acct.get('accountUuid')
     if uuid:
-        usage = ask_usage(creds)
+        usage = ask_usage(uuid, creds)
         if usage is not None:
             record(uuid, usage, 'live', acct, creds)
         elif cached.get('accountUuid') == uuid and cached.get('utilization'):
@@ -224,7 +280,7 @@ def poll():
         if other == uuid:
             continue
         c = saved['credentials'].get('claudeAiOauth') or {}
-        usage = ask_usage(c)
+        usage = ask_usage(other, c)
         if usage is not None:
             record(other, usage, 'saved login', saved.get('oauthAccount') or {}, c)
     summary = summarise()
@@ -279,9 +335,8 @@ def find_account(word, summary):
     choice = summary['best'] if word == 'best' else summary['next']
     if choice and choice in saved and not (active and choice == active['uuid']):
         return choice, None
-    pct = lambda a: f"5h {a['five'] or 0:.0f}%, week {a['week'] or 0:.0f}%"
     if word == 'best' and active and usable(active):
-        return None, f"already on the best account, {active['name']} ({pct(active)})"
+        return None, f"already on the best account, {active['name']} ({pcts(active)})"
     # Nothing else has room: say when the soonest frees up.
     frees = []
     for a in others:
@@ -290,8 +345,8 @@ def find_account(word, summary):
         frees.append((max(at) if at else 0, a))
     when, soonest = min(frees, key=lambda f: f[0])
     lines = ['every other account is at a limit:'] + [
-        f"  {a['name']}: {pct(a)}" + (f", free from {hhmm(t)}" if t else '') for t, a in frees]
-    lines.append(f"staying on {active['name']} ({pct(active)})" if active else '')
+        f"  {a['name']}: {pcts(a)}" + (f", free from {hhmm(t)}" if t else '') for t, a in frees]
+    lines.append(f"staying on {active['name']} ({pcts(active)})" if active else '')
     return None, '\n'.join(l for l in lines if l)
 
 
@@ -311,7 +366,7 @@ def auto_switch(summary):
     switch_to(target['uuid'], quiet=True)
     subprocess.run(['notify-send', '-a', 'Claude usage', 'Claude usage',
                     f"{active['name']} ran out, so Claude Code is now on {target['name']} "
-                    f"(5h {target['five'] or 0:.0f}%, week {target['week'] or 0:.0f}%)."], check=False)
+                    f"({pcts(target)})."], check=False)
     return True
 
 
@@ -408,17 +463,43 @@ def summarise():
             five, five_reset = 0.0, None
         if week_reset and week_reset <= now:
             week, week_reset = 0.0, None
+        # The 0 above is only a guess if the endpoint has refused every reading
+        # since, so it is shown as unknown. A window still running keeps its
+        # last reading, which is still worth seeing. Picking still goes by the 0.
+        refused = refusal(uuid, now)
+        if refused and last['t'] >= refused['since']:
+            refused = None
         ratio, measured = week_per_five(mine)
         out.append(week_plan({
             'uuid': uuid, 'name': info.get('name', uuid[:8]), 'plan': info.get('plan'),
             'saved': uuid in saved,
             'active': uuid == active, 'readAt': last['t'], 'source': last.get('source'),
             'five': five, 'fiveReset': five_reset, 'week': week, 'weekReset': week_reset,
+            'refused': refused,
+            'fiveUnknown': bool(refused) and five_reset is None,
+            'weekUnknown': bool(refused) and week_reset is None,
             'fiveProj': projection(mine, 'five', 'fiveReset', RATE_WINDOW_5H, now) if uuid == active else None,
             'weekProj': projection(mine, 'week', 'weekReset', RATE_WINDOW_WEEK, now) if uuid == active else None,
         }, ratio, measured, now))
     nxt = pick(out, exclude=active)
     return {'now': now, 'accounts': out, 'best': best_of(out), 'next': nxt['uuid'] if nxt else None}
+
+
+def pct(a, key):
+    return '?' if a[key + 'Unknown'] else f"{a[key] or 0:.0f}%"
+
+
+def pcts(a):
+    return f"5h {pct(a, 'five')}, week {pct(a, 'week')}"
+
+
+def refused_text(a):
+    """Why a refused account has no new reading, and when it's next asked."""
+    read = datetime.fromtimestamp(a['readAt'])
+    since = f'{read:%H:%M}' if read.date() == datetime.now().date() else f'{read.day} {read:%b}'
+    until = a['refused']['until']
+    return f"no reading since {since}, retrying " + (
+        f"at {hhmm(until)}" if until and until > time.time() else 'at the next poll')
 
 
 def headroom(a):
@@ -492,9 +573,9 @@ def notify(summary):
             sent[tag] = time.time()
             msg = f"{active['name']} is at {value:.0f}% of its {label} limit (resets {hhmm(active[reset_key])})."
             if best and headroom(best) > 100 - FREE_ENOUGH:
-                msg += f"\nSwitch to {best['name']}: 5h {best['five'] or 0:.0f}%, week {best['week'] or 0:.0f}%."
+                msg += f"\nSwitch to {best['name']}: {pcts(best)}."
             elif best:
-                msg += f"\nNo account has much room: {best['name']} is the freest (5h {best['five'] or 0:.0f}%, week {best['week'] or 0:.0f}%)."
+                msg += f"\nNo account has much room: {best['name']} is the freest ({pcts(best)})."
             if best and best['uuid'] in logins():
                 # Wait for the button in the background, so the poll can end.
                 subprocess.Popen([sys.executable, os.path.abspath(__file__), 'offer', best['uuid'], msg],
@@ -504,7 +585,8 @@ def notify(summary):
                                 'Claude usage', msg], check=False)
     # Another account's week is going to waste faster: say so once per its week.
     best = next((a for a in summary['accounts'] if a['uuid'] == summary['best']), None)
-    if best and not best['active']:
+    # Not while its week is unknown: how much is unused would be a guess.
+    if best and not best['active'] and not best['weekUnknown']:
         tag = f"{best['uuid']}:switch:{round((best['weekReset'] or 0) / 3600)}"
         if tag not in sent:
             sent[tag] = time.time()
@@ -523,14 +605,18 @@ def status():
     if not active:
         print('usage: no reading yet')
         return
-    text = f"{active['name']} 5h {active['five'] or 0:.0f}% · wk {active['week'] or 0:.0f}%"
+    text = f"{active['name']} 5h {pct(active, 'five')} · wk {pct(active, 'week')}"
+    if active['refused']:
+        # Logging in again gets a new token, which ended a refusal that came
+        # after a subscription was renewed (seen once, on 2026-11-30).
+        text += ' · ' + refused_text(active) + ' (/login again may fix it)'
     p = active.get('fiveProj')
     if p and p['beforeReset']:
         text += f" · full ~{hhmm(p['at'])}"
     best = next((a for a in s['accounts'] if a['uuid'] == s['best']), None)
     nxt = next((a for a in s['accounts'] if a['uuid'] == s['next']), None)
     if best and not best['active']:
-        text += f" → use {best['name']} (week resets {hhmm(best['weekReset'])})"
+        text += f" → use {best['name']} (week {'unknown' if best['weekUnknown'] else 'resets ' + hhmm(best['weekReset'])})"
     elif nxt and headroom(active) < 100 - HINT_AT:
         text += f" → switch to {nxt['name']}"
     print(text)

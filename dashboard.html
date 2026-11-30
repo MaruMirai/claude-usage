@@ -97,6 +97,16 @@ const fmtIn = t => { const m = Math.max(0, Math.round((t - Date.now()) / 60000))
 const level = v => v >= 95 ? ['crit', 'At the limit'] : v >= 80 ? ['warn', 'Nearly full'] : ['good', 'Room left'];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 
+// A limit the endpoint has refused to give since its last window ended is
+// unknown, not 0.
+const shown = (a, key) => a[key + 'Unknown'] ? '?' : Math.round(a[key] || 0) + '%';
+const refusedText = a => {
+  const read = new Date(a.readAt * 1000), until = a.refused.until && a.refused.until * 1000;
+  const since = read.toDateString() === new Date().toDateString() ? fmtClock(read.getTime())
+    : read.toLocaleDateString([], {day: 'numeric', month: 'short'});
+  return `no reading since ${since}, retrying ${until && until > Date.now() ? 'at ' + fmtClock(until) : 'at the next poll'}`;
+};
+
 document.getElementById('updated').textContent =
   `Updated ${new Date(now).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})} · refreshes every minute · readings every few minutes while an account is logged in`;
 
@@ -107,7 +117,7 @@ document.getElementById('updated').textContent =
         next = S.accounts.find(a => a.uuid === S.next);
   if (!active) { el.textContent = 'No reading yet for the logged-in account.'; return; }
   const pc = v => Math.round(v || 0) + '%';
-  const why = a => a.weekReset ? `${pc(a.weekRoom)} of its week is unused (~${a.sessionsLeft.toFixed(1)} full 5-hour sessions) and it resets <b>${fmtClock(a.weekReset * 1000)}</b>, in ${fmtIn(a.weekReset * 1000)}`
+  const why = a => a.weekUnknown ? `how much of its week is left isn't known (${refusedText(a)})` : a.weekReset ? `${pc(a.weekRoom)} of its week is unused (~${a.sessionsLeft.toFixed(1)} full 5-hour sessions) and it resets <b>${fmtClock(a.weekReset * 1000)}</b>, in ${fmtIn(a.weekReset * 1000)}`
                                : `its week hasn't started, so all of it is there to use, and starting it now gets it back sooner`;
   let msg;
   if (!best) {
@@ -117,17 +127,21 @@ document.getElementById('updated').textContent =
     msg = `${(active.five || 0) >= 95 || (active.week || 0) >= 98 ? `<b>${esc(active.name)}</b> is at its limit. ` : ''}Use <b>${esc(best.name)}</b>${best.saved ? ` (<code>claude-switch best</code>)` : ''}: ${why(best)}.`;
     if (active.weekReset && (active.five || 0) < 95) msg += ` ${esc(active.name)}'s week resets later (${fmtClock(active.weekReset * 1000)}), so it can wait.`;
   } else {
-    msg = `Stay on <b>${esc(active.name)}</b> (5h ${pc(active.five)}, week ${pc(active.week)}): ${why(active)}.`;
+    msg = `Stay on <b>${esc(active.name)}</b> (5h ${shown(active, 'five')}, week ${shown(active, 'week')}): ${why(active)}.`;
     const p = active.fiveProj;
     if (p && p.beforeReset) msg += ` At the last 45 minutes' pace its 5-hour limit fills at about <b>${fmtClock(p.at * 1000)}</b>${next ? `; then switch to <b>${esc(next.name)}</b>` : ''}.`;
     else if (next) msg += ` When its 5-hour limit fills, switch to <b>${esc(next.name)}</b>.`;
   }
+  // why() has already said so if it's the one to use and its week is unknown.
+  if (active.refused && !(best && best.active && active.weekUnknown)) msg += ` ${esc(active.name)}: ${refusedText(active)}.`;
   el.innerHTML = msg;
 })();
 
 // Account cards.
 document.getElementById('cards').innerHTML = S.accounts.map(a => {
-  const meter = (label, v, reset, proj) => {
+  const meter = (label, v, reset, proj, unknown) => {
+    if (unknown) return `<div class="meter"><div class="row"><span>${label}</span><span class="val">?</span></div>
+      <div class="bar"></div><div class="note">Unknown: its last window has ended and there's no reading since</div></div>`;
     const val = v == null ? null : v, [lv, word] = level(val || 0);
     let note = reset ? `Resets ${fmtClock(reset * 1000)} (in ${fmtIn(reset * 1000)})` : 'Not started — resets 5h after first use';
     if (label === 'Weekly' && !reset) note = 'Fresh';
@@ -141,12 +155,13 @@ document.getElementById('cards').innerHTML = S.accounts.map(a => {
   return `<div class="card ${a.active ? 'active' : ''}"><div class="head"><span class="swatch" style="background:${colour(a.uuid)}"></span>
     <h2>${esc(a.name)}</h2>${a.plan ? `<span class="tag">${esc(a.plan)}</span>` : ''}${a.active ? '<span class="tag">logged in</span>' : ''}
     ${a.uuid === S.best ? '<span class="tag">use now</span>' : a.uuid === S.next ? '<span class="tag">next</span>' : ''}</div>
-    ${meter('5-hour', a.five, a.fiveReset, a.fiveProj)}${meter('Weekly', a.week, a.weekReset, a.weekProj)}
+    ${meter('5-hour', a.five, a.fiveReset, a.fiveProj, a.fiveUnknown)}${meter('Weekly', a.week, a.weekReset, a.weekProj, a.weekUnknown)}
     <div class="note">${a.weekReset
       ? `Left to use this week: ~<b>${a.sessionsLeft.toFixed(1)}</b> full 5-hour sessions, ${a.sessionsFit.toFixed(0)} fit before the reset${a.sessionsLeft > a.sessionsFit ? ' (some will go unused whatever you do)' : ''}`
-      : 'Week not started: it begins counting at first use'}.
+      : a.weekUnknown ? 'How much of the week is left is unknown' : 'Week not started: it begins counting at first use'}.
       <span title="Weekly percent one full 5-hour session uses">${a.ratioMeasured ? 'Session size measured' : 'Session size estimated'}: ${Math.round(a.ratio * 100)}% of the week.</span></div>
-    <div class="note">${a.active ? '' : a.saved ? `Switch to it: <code>claude-switch ${a.uuid === S.best ? 'best' : esc(a.name)}</code> · ` : 'Login not saved yet: /login to it once in Claude Code · '}Last read ${age < 2 ? 'just now' : fmtIn(Date.now() + age * 60000) + ' ago'}${a.source === 'cached' ? ' (from Claude Code\'s cache)' : ''}</div></div>`;
+    <div class="note">${a.active ? '' : a.saved ? `Switch to it: <code>claude-switch ${a.uuid === S.best ? 'best' : esc(a.name)}</code> · ` : 'Login not saved yet: /login to it once in Claude Code · '}Last read ${age < 2 ? 'just now' : fmtIn(Date.now() + age * 60000) + ' ago'}${a.source === 'cached' ? ' (from Claude Code\'s cache)' : ''}</div>
+    ${a.refused ? `<div class="note"><span class="status" style="color:var(--warn)">▲ Usage endpoint is rate limiting this account</span> · ${refusedText(a)}${a.active ? '. Logging in to this account again with <code>/login</code> in Claude Code may fix it, especially if its subscription was just renewed' : ''}.</div>` : ''}</div>`;
 }).join('');
 
 // Shared legend: one colour per account, the same on the cards, clocks and charts.
@@ -208,12 +223,12 @@ function clocks() {
     const col = colour(a.uuid);
     if (a.fiveReset && a.fiveReset * 1000 > now) {
       g += windowRing(i, a.fiveReset * 1000 - 5 * 3600e3, a.fiveReset * 1000, dayDeg, col);
-      keysDay.push(`<div><span class="swatch" style="display:inline-block;background:${col}"></span> <b>${esc(a.name)}</b> ${Math.round(a.five || 0)}%<br>
+      keysDay.push(`<div><span class="swatch" style="display:inline-block;background:${col}"></span> <b>${esc(a.name)}</b> ${shown(a, 'five')}<br>
         <span class="when">resets ${fmtClock(a.fiveReset * 1000)}, in ${fmtIn(a.fiveReset * 1000)}</span></div>`);
     } else {
       g += `<circle r="${ringOf(i)}" fill="none" stroke="var(--grid)" stroke-width="${RING_W}"/>`;
-      keysDay.push(`<div><span class="swatch" style="display:inline-block;background:${col}"></span> <b>${esc(a.name)}</b> ${Math.round(a.five || 0)}%<br>
-        <span class="when">no window running: starts at first use</span></div>`);
+      keysDay.push(`<div><span class="swatch" style="display:inline-block;background:${col}"></span> <b>${esc(a.name)}</b> ${shown(a, 'five')}<br>
+        <span class="when">${a.fiveUnknown ? 'window unknown: ' + refusedText(a) : 'no window running: starts at first use'}</span></div>`);
     }
   });
   document.getElementById('clockDay').innerHTML = g + hand(dayDeg(now));
@@ -229,12 +244,12 @@ function clocks() {
     const col = colour(a.uuid);
     if (a.weekReset && a.weekReset * 1000 > now) {
       g += windowRing(i, a.weekReset * 1000 - 7 * 86400e3, a.weekReset * 1000, weekDeg, col);
-      keysWeek.push(`<div><span class="swatch" style="display:inline-block;background:${col}"></span> <b>${esc(a.name)}</b> ${Math.round(a.week || 0)}%<br>
+      keysWeek.push(`<div><span class="swatch" style="display:inline-block;background:${col}"></span> <b>${esc(a.name)}</b> ${shown(a, 'week')}<br>
         <span class="when">resets ${fmtClock(a.weekReset * 1000)}, in ${fmtIn(a.weekReset * 1000)}</span></div>`);
     } else {
       g += `<circle r="${ringOf(i)}" fill="none" stroke="var(--grid)" stroke-width="${RING_W}"/>`;
-      keysWeek.push(`<div><span class="swatch" style="display:inline-block;background:${col}"></span> <b>${esc(a.name)}</b> ${Math.round(a.week || 0)}%<br>
-        <span class="when">week not started: begins at first use</span></div>`);
+      keysWeek.push(`<div><span class="swatch" style="display:inline-block;background:${col}"></span> <b>${esc(a.name)}</b> ${shown(a, 'week')}<br>
+        <span class="when">${a.weekUnknown ? 'week unknown: ' + refusedText(a) : 'week not started: begins at first use'}</span></div>`);
     }
   });
   document.getElementById('clockWeek').innerHTML = g + hand(weekDeg(now));

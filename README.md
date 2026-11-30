@@ -41,7 +41,13 @@ Every 3 minutes `tracker.py poll` asks Claude's usage endpoint (the numbers
 `/usage` shows; asking uses none of the limit) for the logged-in account, and
 for each other saved login while its access token is still good. It never
 refreshes a token itself, as that would replace the refresh token Claude Code
-holds.
+holds. If the endpoint rate limits an account (HTTP 429), it waits as long as
+the endpoint says (2 hours at most) before asking for that account again,
+unless its login gets a new access token. Until then the status line and
+dashboard say when it was last read, and show a limit as `?` if its last window
+has ended. Choosing an account still counts that limit as 0%. Logging in to the
+account again with `/login` may end the rate limiting sooner, especially if its
+subscription was just renewed; the new login is tried at the next poll.
 
 Which account to use: of those with room in both limits now, the one with the
 most weekly percent per hour still to use before its week resets (a week not
@@ -50,7 +56,7 @@ the logged-in one unless another is clearly more pressing.
 
 State, all private to you, is in `~/.local/state/claude-usage/`: `log.jsonl`
 (readings), `accounts.json` (names), `logins/` (saved logins, mode 0600),
-`dashboard.html`.
+`refused.json` (rate-limited accounts), `dashboard.html`.
 
 `./uninstall.sh` removes the timer and commands; the state folder stays.
 

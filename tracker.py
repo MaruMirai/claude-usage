@@ -618,7 +618,8 @@ def status():
     p = active.get('fiveProj')
     if p and p['beforeReset']:
         text += f" · full ~{hhmm(p['at'])}"
-    best = next((a for a in s['accounts'] if a['uuid'] == s['best']), None)
+    # The most pressing account, as the dashboard and claude-switch best go by.
+    best = next((a for a in s['accounts'] if a['uuid'] == s['top']), None)
     nxt = next((a for a in s['accounts'] if a['uuid'] == s['next']), None)
     if best and not best['active']:
         text += f" → use {best['name']} (week {'unknown' if best['weekUnknown'] else 'resets ' + hhmm(best['weekReset'])})"

@@ -24,8 +24,9 @@ each login the first time it sees it.
   for each limit, every account a line in its colour, resets marked. It
   refreshes itself every minute.
 - `claude-switch [account|next|best]` – switch Claude Code to another saved
-  login. Running sessions pick it up, as Claude Code reloads its credentials
-  file when it changes.
+  login. `best` goes to the most pressing account even when the suggestions
+  would keep you on the logged-in one a while longer. Running sessions pick
+  it up, as Claude Code reloads its credentials file when it changes.
 - `claude-usage status` – one line, e.g. for Claude Code's status line.
 - `claude-usage name <account> <nickname>` – rename an account.
 - `claude-usage auto on|off` – switch by itself when the logged-in account

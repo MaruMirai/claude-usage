@@ -331,8 +331,10 @@ def find_account(word, summary):
     others = [a for a in summary['accounts'] if a['uuid'] in saved and not a['active']]
     if not others:
         return None, 'no other saved login: /login to another account once in Claude Code first'
-    # best: the account to use now; next (and no word): the best other one.
-    choice = summary['best'] if word == 'best' else summary['next']
+    # best: the most pressing account, without the stickiness that keeps the
+    # suggestions and auto switch on the logged-in one, since asking for it
+    # by hand means switching is wanted. next (and no word): the best other one.
+    choice = summary['top'] if word == 'best' else summary['next']
     if choice and choice in saved and not (active and choice == active['uuid']):
         return choice, None
     if word == 'best' and active and usable(active):
@@ -481,8 +483,11 @@ def summarise():
             'fiveProj': projection(mine, 'five', 'fiveReset', RATE_WINDOW_5H, now) if uuid == active else None,
             'weekProj': projection(mine, 'week', 'weekReset', RATE_WINDOW_WEEK, now) if uuid == active else None,
         }, ratio, measured, now))
-    nxt = pick(out, exclude=active)
-    return {'now': now, 'accounts': out, 'best': best_of(out), 'next': nxt['uuid'] if nxt else None}
+    nxt, top = pick(out, exclude=active), pick(out)
+    # best keeps to the logged-in account unless another is clearly more
+    # pressing; top is the most pressing, which claude-switch best goes to.
+    return {'now': now, 'accounts': out, 'best': best_of(out), 'top': top['uuid'] if top else None,
+            'next': nxt['uuid'] if nxt else None}
 
 
 def pct(a, key):

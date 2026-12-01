@@ -160,7 +160,7 @@ document.getElementById('cards').innerHTML = S.accounts.map(a => {
       ? `Left to use this week: ~<b>${a.sessionsLeft.toFixed(1)}</b> full 5-hour sessions, ${a.sessionsFit.toFixed(0)} fit before the reset${a.sessionsLeft > a.sessionsFit ? ' (some will go unused whatever you do)' : ''}`
       : a.weekUnknown ? 'How much of the week is left is unknown' : 'Week not started: it begins counting at first use'}.
       <span title="Weekly percent one full 5-hour session uses">${a.ratioMeasured ? 'Session size measured' : 'Session size estimated'}: ${Math.round(a.ratio * 100)}% of the week.</span></div>
-    <div class="note">${a.active ? '' : a.saved ? `Switch to it: <code>claude-switch ${a.uuid === S.best ? 'best' : esc(a.name)}</code> · ` : 'Login not saved yet: /login to it once in Claude Code · '}Last read ${age < 2 ? 'just now' : fmtIn(Date.now() + age * 60000) + ' ago'}${a.source === 'cached' ? ' (from Claude Code\'s cache)' : ''}</div>
+    <div class="note">${a.active ? '' : a.saved ? `Switch to it: <code>claude-switch ${a.uuid === S.top ? 'best' : esc(a.name)}</code> · ` : 'Login not saved yet: /login to it once in Claude Code · '}Last read ${age < 2 ? 'just now' : fmtIn(Date.now() + age * 60000) + ' ago'}${a.source === 'cached' ? ' (from Claude Code\'s cache)' : ''}</div>
     ${a.refused ? `<div class="note"><span class="status" style="color:var(--warn)">▲ Usage endpoint is rate limiting this account</span> · ${refusedText(a)}${a.active ? '. Logging in to this account again with <code>/login</code> in Claude Code may fix it, especially if its subscription was just renewed' : ''}.</div>` : ''}</div>`;
 }).join('');
 

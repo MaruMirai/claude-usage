@@ -110,10 +110,11 @@ const refusedText = a => {
 document.getElementById('updated').textContent =
   `Updated ${new Date(now).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})} · refreshes every minute · readings every few minutes while an account is logged in`;
 
-// Banner: what to do now.
+// Banner: what to do now. It goes by the most pressing account (top), as
+// claude-switch best does; only auto switch keeps to the logged-in one.
 (() => {
   const el = document.getElementById('banner');
-  const active = S.accounts.find(a => a.active), best = S.accounts.find(a => a.uuid === S.best),
+  const active = S.accounts.find(a => a.active), best = S.accounts.find(a => a.uuid === S.top),
         next = S.accounts.find(a => a.uuid === S.next);
   if (!active) { el.textContent = 'No reading yet for the logged-in account.'; return; }
   const pc = v => Math.round(v || 0) + '%';
@@ -154,7 +155,7 @@ document.getElementById('cards').innerHTML = S.accounts.map(a => {
   const age = Math.round((Date.now() - a.readAt * 1000) / 60000);
   return `<div class="card ${a.active ? 'active' : ''}"><div class="head"><span class="swatch" style="background:${colour(a.uuid)}"></span>
     <h2>${esc(a.name)}</h2>${a.plan ? `<span class="tag">${esc(a.plan)}</span>` : ''}${a.active ? '<span class="tag">logged in</span>' : ''}
-    ${a.uuid === S.best ? '<span class="tag">use now</span>' : a.uuid === S.next ? '<span class="tag">next</span>' : ''}</div>
+    ${a.uuid === S.top ? '<span class="tag">use now</span>' : a.uuid === S.next ? '<span class="tag">next</span>' : ''}</div>
     ${meter('5-hour', a.five, a.fiveReset, a.fiveProj, a.fiveUnknown)}${meter('Weekly', a.week, a.weekReset, a.weekProj, a.weekUnknown)}
     <div class="note">${a.weekReset
       ? `Left to use this week: ~<b>${a.sessionsLeft.toFixed(1)}</b> full 5-hour sessions, ${a.sessionsFit.toFixed(0)} fit before the reset${a.sessionsLeft > a.sessionsFit ? ' (some will go unused whatever you do)' : ''}`
